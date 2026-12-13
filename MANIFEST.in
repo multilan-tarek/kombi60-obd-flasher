@@ -1,0 +1,4 @@
+include provider/provider_runner.c
+include provider/provider_kernel32.def
+include provider/build_provider.py
+include src/provider_runner.exe

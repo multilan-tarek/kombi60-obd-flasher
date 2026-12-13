@@ -1,0 +1,19 @@
+LIBRARY KERNEL32.dll
+EXPORTS
+LoadLibraryExA
+GetProcAddress
+GetLastError
+VirtualProtect
+CreateFileA
+ReadFile
+WriteFile
+CloseHandle
+GetStdHandle
+SetCurrentDirectoryA
+ExitProcess
+SetUnhandledExceptionFilter
+
+LoadLibraryExW
+SetCurrentDirectoryW
+
+CreateFileW
