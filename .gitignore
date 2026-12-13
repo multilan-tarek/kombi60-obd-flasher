@@ -15,5 +15,5 @@ dist/
 *.obj
 *.lib
 
-# Bundled authentication helper
-!/src/provider_runner.exe
+# Local ECU authentication keys
+keys/

@@ -3,7 +3,7 @@ name = "cluster-obd-flasher"
 version = "0.1.0"
 description = "Cluster OBD Flasher for programming and coding E60 instrument clusters"
 requires-python = ">=3.10"
-dependencies = ["PySide6-Essentials==6.12.1", "pyserial>=3.5,<4"]
+dependencies = ["PySide6-Essentials==6.12.1", "pyserial>=3.5,<4", "pycryptodome>=3.20"]
 
 [project.scripts]
 cluster-obd-flasher = "src.__main__:main"
@@ -21,6 +21,3 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["src"]
-
-[tool.setuptools.package-data]
-src = ["provider_runner.exe"]

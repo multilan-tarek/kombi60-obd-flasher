@@ -1,13 +1,18 @@
 # Cluster OBD Flasher
 
-PySide6 for macOS and Linux. Requires Python 3.10+ and a BMW K+DCAN cable.
-Flashing requires WinKFP/NFS with CrossOver on macOS or Wine on Linux.
+PySide6 for macOS and Linux. Requires Python 3.10+ and a K+DCAN cable.
 
 ## Setup
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -e .
+```
+
+Import the level-3 key from SGIDC.AS2 once before flashing:
+
+```sh
+.venv/bin/python -m src.catalog --catalog /path/to/SGIDC.AS2 --winkfpt /path/to/winkfpt.exe
 ```
 
 ## Run
