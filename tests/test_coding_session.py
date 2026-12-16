@@ -149,6 +149,79 @@ class CodingSessionTests(unittest.TestCase):
                 self.session(peer).write(parse_nettodat(text))
             self.assertFalse(any(request[0] in (0x2E, 0x11) for request in peer.requests))
 
+    def test_missing_additional_block_is_identified_before_any_stock_write(self):
+        for code in (0x10, 0x31):
+            peer = CodingPeer()
+            original_request = peer.request
+
+            def request(payload, **kwargs):
+                if payload == b"\x22\x3f\x00":
+                    peer.requests.append(payload)
+                    return bytes((0x7F, 0x22, code))
+                return original_request(payload, **kwargs)
+
+            peer.request = request
+            entries = parse_nettodat("M 00300001,0001,01,01\n" + format_custom_coding(coolant=False))
+            with (
+                self.subTest(code=code),
+                self.assertRaisesRegex(
+                    RuntimeError, f"additional coding block 3F00.*NRC 0x{code:02X}.*No coding was written"
+                ),
+            ):
+                self.session(peer).write(entries)
+            self.assertFalse(any(request[0] in (0x2E, 0x11) for request in peer.requests))
+            self.assertEqual(peer.blocks[0x3000], bytes(18))
+
+    def test_invalid_additional_record_names_the_block_before_any_stock_write(self):
+        peer = CodingPeer(custom=True)
+        entries = parse_nettodat("M 00300001,0001,01,01\nB 003F0000,0007,00,00,00,00,00,00,00")
+        with self.assertRaisesRegex(
+            ValueError, "Coding block 3F00: Invalid custom coding record.*No coding was written"
+        ):
+            self.session(peer).write(entries)
+        self.assertFalse(any(request[0] in (0x2E, 0x11) for request in peer.requests))
+        self.assertEqual(peer.blocks[0x3F00], DEFAULT_RECORD)
+
+    def test_ncs_export_from_erased_record_initializes_before_write_and_reload(self):
+        peer = CodingPeer(custom=True)
+        peer.blocks[0x3F00] = b"\xff" * 7
+        entries = parse_nettodat("B 003F0000,0007,FF,FF,FF,02,01,FF,FF")
+        self.assertEqual(self.session(peer).write(entries), 1)
+        self.assertEqual(peer.blocks[0x3F00], bytes.fromhex("BE 43 01 02 01 FF 00"))
+        self.assertIn(b"\x2e\x3f\x00" + bytes.fromhex("BE 43 01 02 01 FF 00"), peer.requests)
+        reset = peer.requests.index(b"\x11\x01")
+        self.assertEqual(peer.requests[reset + 1 :], [b"\x22\x3f\x00"])
+
+    def test_erased_export_preserves_active_reserved_and_unspecified_ecu_fields(self):
+        peer = CodingPeer(custom=True)
+        peer.blocks[0x3F00] = encode_custom_coding(CustomCoding(engine=2, transmission=1, flags=7, reserved=0xA5))
+        entries = parse_nettodat("B 003F0000,0007,FF,FF,FF,FF,FF,FF,FF")
+        self.assertEqual(self.session(peer).write(entries), 0)
+        self.assertFalse(any(request[0] in (0x2E, 0x11) for request in peer.requests))
+        entries = parse_nettodat("B 003F0000,0007,FF,FF,FF,FF,FF,FD,FF")
+        self.assertEqual(self.session(peer).write(entries), 1)
+        self.assertEqual(
+            peer.blocks[0x3F00], encode_custom_coding(CustomCoding(engine=2, transmission=1, flags=0xFD, reserved=0xA5))
+        )
+
+    def test_erased_export_does_not_accept_unknown_selected_ecu_values(self):
+        peer = CodingPeer(custom=True)
+        entries = parse_nettodat("B 003F0000,0007,FF,FF,FF,03,01,FF,FF")
+        with self.assertRaisesRegex(ValueError, "Unknown engine ECU"):
+            self.session(peer).write(entries)
+        self.assertFalse(any(request[0] in (0x2E, 0x11) for request in peer.requests))
+
+    def test_future_or_invalid_non_erased_header_is_not_silently_normalized(self):
+        for marker, schema in ((0x44, 1), (0x43, 2), (0, 0), (0xFF, 1)):
+            peer = CodingPeer(custom=True)
+            entries = parse_nettodat(f"B 003F0000,0007,00,{marker:02X},{schema:02X},02,01,FF,00")
+            with (
+                self.subTest(marker=marker, schema=schema),
+                self.assertRaisesRegex(ValueError, "Invalid custom coding record"),
+            ):
+                self.session(peer).write(entries)
+            self.assertFalse(any(request[0] in (0x2E, 0x11) for request in peer.requests))
+
     def test_unchanged_coding_does_not_write_or_reset(self):
         peer = CodingPeer()
         self.assertEqual(self.session(peer).write(parse_nettodat("M 00300001,0001,01,00")), 0)

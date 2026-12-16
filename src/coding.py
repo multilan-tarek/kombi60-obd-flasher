@@ -15,6 +15,9 @@ from .custom_coding import (
     DEFAULT_RECORD,
     ENGINE_OFFSET,
     ENGINE_TYPES,
+    MAGIC_OFFSET,
+    SCHEMA_OFFSET,
+    RESERVED_OFFSET,
     TRANSMISSION_OFFSET,
     TRANSMISSION_TYPES,
     custom_coding_record_valid,
@@ -116,18 +119,35 @@ def merge_block(block, original, entries):
         if entry.address >> 8 != block.did or not 0 <= (entry.address & 0xFF) < block.length:
             raise ValueError("NETTODAT entry does not belong to this block")
     original_valid = custom_coding_record_valid(data) if block.did == CUSTOM_CODING_DID else False
+    erased_export = False
     if block.did == CUSTOM_CODING_DID:
         covered = {entry.address & 0xFF for entry in entries if entry.mask == 0xFF}
+        raw = {entry.address & 0xFF: entry.value for entry in entries}
+        erased_export = (
+            len(entries) == block.length
+            and len(covered) == block.length
+            and raw[MAGIC_OFFSET] == raw[SCHEMA_OFFSET] == 0xFF
+        )
         # A complete raw trace also preserves an unchanged erased or invalid record.
         if len(covered) == block.length and all(
             ((entry.value ^ data[entry.address & 0xFF]) & entry.mask) == 0 for entry in entries
         ):
+            return bytes(data)
+        if erased_export and all(entry.value == 0xFF for entry in entries):
             return bytes(data)
     if block.did == CUSTOM_CODING_DID and not original_valid:
         data = bytearray(DEFAULT_RECORD)
     selected_offsets = set()
     for entry in entries:
         offset = entry.address & 0xFF
+        # A full NCS Dummy export may retain erased, non-selected metadata and
+        # ECU fields. Preserve their current/default values; FF flags are valid.
+        if (
+            erased_export
+            and entry.value == 0xFF
+            and offset in (MAGIC_OFFSET, SCHEMA_OFFSET, ENGINE_OFFSET, TRANSMISSION_OFFSET, RESERVED_OFFSET)
+        ):
+            continue
         data[offset] = (data[offset] & (~entry.mask & 0xFF)) | (entry.value & entry.mask)
         if entry.mask:
             selected_offsets.add(offset)
@@ -187,7 +207,9 @@ class CodingSession:
         did = block.did.to_bytes(2, "big")
         data = self.jobs.exchange(f"Read coding block {block.did:04X}", b"\x22" + did, b"\x62" + did)
         if len(data) != block.length:
-            raise RuntimeError(f"Invalid length for coding block {block.did:04X}")
+            raise RuntimeError(
+                f"Invalid length for coding block {block.did:04X}: expected {block.length} bytes, received {len(data)}"
+            )
         return data
 
     def read(self):
@@ -251,8 +273,20 @@ class CodingSession:
         plan = []
         for did in sorted(grouped):
             block = BLOCK_BY_DID[did]
-            original = self.read_block(block)
-            plan.append((block, original, merge_block(block, original, grouped[did])))
+            try:
+                original = self.read_block(block)
+            except EcuError as error:
+                if did == CUSTOM_CODING_DID and error.service == 0x22 and error.code in (0x10, 0x31):
+                    raise RuntimeError(
+                        f"The cluster does not provide additional coding block 3F00 (NRC 0x{error.code:02X}). "
+                        "These parameters require firmware supporting this block. No coding was written."
+                    ) from error
+                raise
+            try:
+                updated = merge_block(block, original, grouped[did])
+            except ValueError as error:
+                raise ValueError(f"Coding block {did:04X}: {error}. No coding was written.") from error
+            plan.append((block, original, updated))
         total = len(plan) + 1
         reset_seconds = self.jobs.times().reset if any(updated != original for _, original, updated in plan) else 0
         self.progress(0, total)
