@@ -14,6 +14,10 @@ BYTE_TIMEOUT = 0.15
 # KOMB60.prg INITIALISIERUNG: BMW-FAST communication parameter 3 is 20 ms.
 REQUEST_GAP = 0.020
 IO_INTERVAL = 0.1
+POLL_INTERVAL = 0.002
+# KOMB60 permits the first NRC 0x78 plus two repeats, each with a 5 s wait.
+PENDING_INTERVAL = 5.0
+PENDING_LIMIT = 3
 
 
 class DiagnosticSerial(FastDiagnosticConnection):
@@ -21,6 +25,8 @@ class DiagnosticSerial(FastDiagnosticConnection):
 
     def __init__(self, device, timeout=RESPONSE_TIMEOUT, interrupted=lambda: False):
         super().__init__(timeout, interrupted)
+        self.pending_interval = PENDING_INTERVAL
+        self.pending_limit = PENDING_LIMIT
         self.next_send = 0.0
         self.last_byte = 0.0
         self.serial = serial.Serial(
@@ -29,7 +35,7 @@ class DiagnosticSerial(FastDiagnosticConnection):
             bytesize=serial.EIGHTBITS,
             parity=serial.PARITY_NONE,
             stopbits=serial.STOPBITS_ONE,
-            timeout=IO_INTERVAL,
+            timeout=0,
             write_timeout=IO_INTERVAL,
             xonxoff=False,
             rtscts=False,
@@ -56,17 +62,18 @@ class DiagnosticSerial(FastDiagnosticConnection):
         self.serial.close()
 
     def read(self, count, deadline):
-        self.check_interruption()
-        # Bytes already queued by the driver must survive a delayed host wakeup.
-        available = self.serial.in_waiting
-        if available:
-            self.serial.timeout = 0
-            return self.serial.read(min(count, available))
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return b""
-        self.serial.timeout = min(IO_INTERVAL, remaining)
-        return self.serial.read(count)
+        # pySerial's Windows timeout setters also call SetCommState. Keep the
+        # UART configuration fixed while echo/response bytes are on the wire.
+        while True:
+            self.check_interruption()
+            # Drain queued bytes even after a delayed host wakeup.
+            available = self.serial.in_waiting
+            if available:
+                return self.serial.read(min(count, available))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return b""
+            time.sleep(min(POLL_INTERVAL, remaining))
 
     def send(self, packet):
         while time.monotonic() < self.next_send:
@@ -85,7 +92,6 @@ class DiagnosticSerial(FastDiagnosticConnection):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Serial write timed out")
-            self.serial.write_timeout = min(IO_INTERVAL, remaining)
             count = self.serial.write(packet[offset:])
             if not count:
                 raise TimeoutError("Serial write timed out")

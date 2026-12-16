@@ -76,6 +76,8 @@ class FastDiagnosticConnection:
         self.interrupted = interrupted
         self.stream = FastStream()
         self.received = deque()
+        self.pending_interval = None
+        self.pending_limit = None
 
     def __enter__(self):
         return self
@@ -91,17 +93,24 @@ class FastDiagnosticConnection:
         started = time.monotonic()
         deadline = started + (self.timeout if timeout is None else timeout)
         pending_deadline = started + (self.timeout if pending_timeout is None else pending_timeout)
+        pending_count = 0
         while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("The ECU response timed out")
+            if self.interrupted():
+                raise RuntimeError("Stopped")
+            # The transport enforces deadlines after consuming queued data.
             telegram = self.receive(deadline)
             if telegram.target != source or telegram.source != target:
                 raise RuntimeError("Unexpected BMW-FAST response address")
             if telegram.payload == bytes((0x7F, payload[0], 0x78)):
+                pending_count += 1
+                if pending_timeout is None and self.pending_interval is not None:
+                    if self.pending_limit is not None and pending_count > self.pending_limit:
+                        raise TimeoutError("The ECU exceeded the response-pending limit (NRC 0x78)")
+                    deadline = time.monotonic() + self.pending_interval
+                else:
+                    deadline = max(deadline, pending_deadline)
                 if pending is not None:
                     pending(telegram.payload)
-                deadline = max(deadline, pending_deadline)
                 continue
             return telegram.payload
 

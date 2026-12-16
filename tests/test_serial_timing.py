@@ -3,6 +3,8 @@
 import unittest
 from unittest.mock import patch
 
+from serial.serialutil import SerialBase
+
 from src.serial_transport import DiagnosticSerial
 from src.transport import FastTelegram, encode_fast
 
@@ -21,16 +23,20 @@ class Clock:
         self.now += seconds
 
 
-class UsbSerial:
-    def __init__(self, clock, on_write):
+class UsbSerial(SerialBase):
+    def __init__(self, clock, on_write, **kwargs):
         self.clock = clock
         self.on_write = on_write
         self.events = []
         self.buffer = bytearray()
         self.writes = []
-        self.timeout = 0
+        self.reconfigurations = []
         self.stall = 0
         self.after_read = lambda data: None
+        super().__init__(**kwargs)
+
+    def _reconfigure_port(self):
+        self.reconfigurations.append((self.clock.now, self.timeout, self.write_timeout))
 
     def schedule(self, delay, data):
         self.events.append((self.clock.now + delay, bytes(data)))
@@ -38,6 +44,7 @@ class UsbSerial:
 
     def open(self):
         self.is_open = True
+        self._reconfigure_port()
 
     def close(self):
         self.is_open = False
@@ -73,18 +80,89 @@ class UsbSerial:
 class SerialTimingTests(unittest.TestCase):
     def connect(self, script):
         clock = Clock()
-        usb = UsbSerial(clock, script)
+        devices = []
+
+        def create_serial(**kwargs):
+            usb = UsbSerial(clock, script, **kwargs)
+            devices.append(usb)
+            return usb
+
         for name, value in (
             ("src.serial_transport.time", clock),
             ("src.transport.time", clock),
-            ("src.serial_transport.serial.Serial", lambda **kwargs: usb),
+            ("src.serial_transport.serial.Serial", create_serial),
         ):
             replacement = patch(name, value)
             replacement.start()
             self.addCleanup(replacement.stop)
         connection = DiagnosticSerial("timing-fixture", timeout=0.4)
         self.addCleanup(connection.close)
-        return connection, usb, clock
+        return connection, devices[0], clock
+
+    def test_port_configuration_stays_fixed_during_echo_and_response(self):
+        def script(usb, request):
+            offset = 3 if request[0] & 0x3F else 4
+            payload = request[offset:-1]
+            response = {
+                0x1A: b"\x5a\x80",
+                0x22: b"\x62\x30\x00" + bytes(range(32)),
+                0x36: b"\x76\x00\x01\x01",
+            }[payload[0]]
+            reply = encode_fast(FastTelegram(0xF1, 0x60, response))
+            usb.schedule(0, request[:2])
+            usb.schedule(0.03, request[2:] + reply[:3])
+            usb.schedule(0.06, reply[3:])
+
+        connection, usb, _ = self.connect(script)
+        settings_at_open = usb.reconfigurations.copy()
+        self.assertEqual(len(settings_at_open), 1)
+        self.assertEqual(connection.request(b"\x1a\x80"), b"\x5a\x80")
+        self.assertEqual(connection.request(b"\x22\x30\x00"), b"\x62\x30\x00" + bytes(range(32)))
+        self.assertEqual(connection.request(b"\x36" + bytes(range(192))), b"\x76\x00\x01\x01")
+        # SerialBase uses the real pySerial property setters, which invoke
+        # _reconfigure_port on every assignment while the port is open.
+        self.assertEqual(usb.reconfigurations, settings_at_open)
+        self.assertEqual((usb.timeout, usb.write_timeout), (0, 0.1))
+
+    def test_waiting_for_bytes_keeps_cancellation_responsive(self):
+        connection, usb, clock = self.connect(lambda usb, request: None)
+        connection.interrupted = lambda: clock.now >= 0.02
+        with self.assertRaisesRegex(RuntimeError, "Stopped"):
+            connection.request(b"\x1a\x80")
+        self.assertLess(clock.now, 0.025)
+        self.assertEqual(usb.writes, [REQUEST])
+
+    def test_partial_writes_continue_at_the_next_byte_without_retransmitting(self):
+        connection, usb, _ = self.connect(lambda usb, request: None)
+        transmitted = bytearray()
+
+        def partial_write(data):
+            chunk = bytes(data[:2])
+            usb.writes.append(chunk)
+            transmitted.extend(chunk)
+            usb.schedule(0, chunk)
+            if len(transmitted) == len(REQUEST):
+                self.assertEqual(bytes(transmitted), REQUEST)
+                usb.schedule(0, RESPONSE)
+            return len(chunk)
+
+        usb.write = partial_write
+        self.assertEqual(connection.request(b"\x1a\x80"), b"\x5a\x80")
+        self.assertEqual(usb.writes, [REQUEST[:2], REQUEST[2:4], REQUEST[4:]])
+        self.assertEqual(len(usb.reconfigurations), 1)
+
+    def test_zero_progress_write_aborts_without_retrying(self):
+        connection, usb, _ = self.connect(lambda usb, request: None)
+        attempted = []
+
+        def stalled_write(data):
+            attempted.append(bytes(data))
+            return 0
+
+        usb.write = stalled_write
+        with self.assertRaisesRegex(TimeoutError, "Serial write timed out"):
+            connection.request(b"\x1a\x80")
+        self.assertEqual(attempted, [REQUEST])
 
     def test_fragmented_echo_and_response_tolerate_usb_delivery_gaps(self):
         def script(usb, request):

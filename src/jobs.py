@@ -31,7 +31,7 @@ class Jobs:
         if self.interrupted():
             raise RuntimeError("Stopped")
         self.log(name)
-        if timeout is None:
+        if timeout is None and pending_timeout is None:
             response = self.connection.request(request)
         else:
             response = self.connection.request(request, timeout=timeout, pending_timeout=pending_timeout)
