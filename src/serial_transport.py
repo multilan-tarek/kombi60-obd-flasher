@@ -7,9 +7,10 @@ import serial
 from .transport import FastDiagnosticConnection
 
 BAUD_RATE = 115200
-RESPONSE_TIMEOUT = 1.2
-ECHO_TIMEOUT = 0.12
-BYTE_TIMEOUT = 0.03
+RESPONSE_TIMEOUT = 2.0
+ECHO_TIMEOUT = 0.5
+# USB/driver delivery gaps are not the inter-byte gaps on the vehicle bus.
+BYTE_TIMEOUT = 0.15
 REQUEST_GAP = 0.003
 IO_INTERVAL = 0.1
 
@@ -55,6 +56,11 @@ class DiagnosticSerial(FastDiagnosticConnection):
 
     def read(self, count, deadline):
         self.check_interruption()
+        # Bytes already queued by the driver must survive a delayed host wakeup.
+        available = self.serial.in_waiting
+        if available:
+            self.serial.timeout = 0
+            return self.serial.read(min(count, available))
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return b""
@@ -85,29 +91,40 @@ class DiagnosticSerial(FastDiagnosticConnection):
             offset += count
 
         # The cable echoes the exact outgoing packet before forwarding ECU data.
+        pdu_offset = 3 if packet[0] & 0x3F else 4
+        service = packet[pdu_offset]
+        context = f"service 0x{service:02X}, {len(packet)} bytes"
         offset = 0
-        deadline = time.monotonic() + ECHO_TIMEOUT
+        # Include wire time, while bounding even a peer that trickles echo bytes.
+        echo_deadline = time.monotonic() + ECHO_TIMEOUT + len(packet) * 10 / BAUD_RATE
+        deadline = echo_deadline
         while offset < len(packet):
             available = self.serial.in_waiting
             data = self.read(min(len(packet) - offset, max(1, available)), deadline)
             if not data:
                 if time.monotonic() >= deadline:
-                    raise TimeoutError("Serial adapter echo timed out")
+                    raise TimeoutError(f"Serial adapter echo timed out after {offset}/{len(packet)} bytes ({context})")
                 continue
             if data != packet[offset : offset + len(data)]:
-                raise ConnectionError("Serial adapter echo mismatch")
+                index = next(index for index, value in enumerate(data) if value != packet[offset + index])
+                position = offset + index
+                raise ConnectionError(
+                    f"Serial adapter echo mismatch at byte {position + 1}/{len(packet)} "
+                    f"({context}): expected 0x{packet[position]:02X}, received 0x{data[index]:02X}"
+                )
             offset += len(data)
-            deadline = time.monotonic() + BYTE_TIMEOUT
+            deadline = min(echo_deadline, time.monotonic() + BYTE_TIMEOUT)
 
     def receive(self, deadline):
         while not self.received:
             self.check_interruption()
             partial_deadline = min(deadline, self.last_byte + BYTE_TIMEOUT) if self.stream.buffer else deadline
-            if time.monotonic() >= partial_deadline:
+            available = self.serial.in_waiting
+            if not available and time.monotonic() >= partial_deadline:
                 if self.stream.buffer:
                     raise TimeoutError("Incomplete serial BMW-FAST telegram")
                 raise TimeoutError("The ECU response timed out")
-            count = min(4096, max(1, self.serial.in_waiting))
+            count = min(4096, max(1, available))
             data = self.read(count, partial_deadline)
             if not data:
                 continue

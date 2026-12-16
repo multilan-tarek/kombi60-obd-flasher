@@ -8,6 +8,7 @@ import time
 import unittest
 
 from src.serial_transport import DiagnosticSerial
+from src.transport import FastTelegram, encode_fast
 
 IDENT_REQUEST = bytes.fromhex("82 60 F1 1A 80 6D")
 IDENT_RESPONSE = bytes.fromhex("82 F1 60 5A 80 AD")
@@ -107,6 +108,28 @@ class SerialTransportTests(unittest.TestCase):
             while peer.connection.serial.in_waiting == 0 and time.monotonic() < deadline:
                 time.sleep(0.001)
             self.assertEqual(peer.connection.request(b"\x1a\x80"), b"\x5a\x80")
+
+    def test_consecutive_coding_reads_with_delayed_usb_chunks(self):
+        blocks = [(0x3000, 18), (0x3001, 51), (0x3002, 9)] * 3
+
+        def script(peer):
+            for index, (did, size) in enumerate(blocks):
+                identifier = did.to_bytes(2, "big")
+                request = encode_fast(FastTelegram(0x60, 0xF1, b"\x22" + identifier))
+                response = encode_fast(FastTelegram(0xF1, 0x60, b"\x62" + identifier + bytes(range(size))))
+                self.assertEqual(peer.read(len(request)), request)
+                os.write(peer.master, request[:2])
+                time.sleep((0.04, 0.08, 0.1)[index % 3])
+                os.write(peer.master, request[2:] + response[:4])
+                time.sleep(0.08)
+                os.write(peer.master, response[4:])
+
+        with SerialPeer(script) as peer:
+            for did, size in blocks:
+                identifier = did.to_bytes(2, "big")
+                self.assertEqual(
+                    peer.connection.request(b"\x22" + identifier), b"\x62" + identifier + bytes(range(size))
+                )
 
     def test_missing_echo_fails_before_accepting_an_ecu_response(self):
         def script(peer):

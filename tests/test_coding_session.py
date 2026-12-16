@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from src.coding import BLOCKS, CodingSession, parse_nettodat, save_coding
-from src.custom_coding import DEFAULT_RECORD, format_custom_coding
+from src.custom_coding import DEFAULT_RECORD, CustomCoding, encode_custom_coding, format_custom_coding
 
 
 class CodingPeer:
@@ -86,6 +86,51 @@ class CodingSessionTests(unittest.TestCase):
         self.assertEqual(progress[-1], (3, 3))
         self.assertTrue(all(done < total for done, total in progress[:-1] if total))
         self.assertTrue(all(request[0] in (0x1A, 0x22, 0x2E, 0x11) for request in peer.requests))
+
+    def test_fuel_switch_preserves_engine_boost_and_reserved_data_through_reset_readback(self):
+        peer = CodingPeer(custom=True)
+        peer.blocks[0x3F00] = encode_custom_coding(CustomCoding(engine=2, transmission=1, flags=0xD7, reserved=0xA5))
+        session = self.session(peer)
+        for enabled, flags in ((True, 0xF7), (False, 0xD7)):
+            with self.subTest(enabled=enabled):
+                entries = parse_nettodat(format_custom_coding(fuel_content=enabled))
+                self.assertEqual(session.write(entries), 1)
+                self.assertEqual(
+                    peer.blocks[0x3F00],
+                    encode_custom_coding(CustomCoding(engine=2, transmission=1, flags=flags, reserved=0xA5)),
+                )
+                reset = max(index for index, request in enumerate(peer.requests) if request == b"\x11\x01")
+                self.assertEqual(peer.requests[reset + 1 :], [b"\x22\x3f\x00"])
+
+    def test_converter_switch_keeps_fuel_boost_and_reserved_data_through_reset_readback(self):
+        peer = CodingPeer(custom=True)
+        peer.blocks[0x3F00] = encode_custom_coding(CustomCoding(engine=2, transmission=1, flags=0xB7, reserved=0xA5))
+        session = self.session(peer)
+        for enabled, flags in ((True, 0xF7), (False, 0xB7)):
+            with self.subTest(enabled=enabled):
+                entries = parse_nettodat(format_custom_coding(converter_slip=enabled))
+                self.assertEqual(session.write(entries), 1)
+                self.assertEqual(
+                    peer.blocks[0x3F00],
+                    encode_custom_coding(CustomCoding(engine=2, transmission=1, flags=flags, reserved=0xA5)),
+                )
+                reset = max(index for index, request in enumerate(peer.requests) if request == b"\x11\x01")
+                self.assertEqual(peer.requests[reset + 1 :], [b"\x22\x3f\x00"])
+
+    def test_upper_switch_keeps_other_features_and_reserved_data_through_reset_readback(self):
+        peer = CodingPeer(custom=True)
+        peer.blocks[0x3F00] = encode_custom_coding(CustomCoding(engine=2, transmission=1, flags=0x77, reserved=0xA5))
+        session = self.session(peer)
+        for enabled, flags in ((True, 0xF7), (False, 0x77)):
+            with self.subTest(enabled=enabled):
+                entries = parse_nettodat(format_custom_coding(upper_bc=enabled))
+                self.assertEqual(session.write(entries), 1)
+                self.assertEqual(
+                    peer.blocks[0x3F00],
+                    encode_custom_coding(CustomCoding(engine=2, transmission=1, flags=flags, reserved=0xA5)),
+                )
+                reset = max(index for index, request in enumerate(peer.requests) if request == b"\x11\x01")
+                self.assertEqual(peer.requests[reset + 1 :], [b"\x22\x3f\x00"])
 
     def test_all_target_blocks_are_read_and_validated_before_the_first_write(self):
         peer = CodingPeer(custom=True)

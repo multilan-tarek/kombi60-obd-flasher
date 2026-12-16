@@ -19,16 +19,31 @@ FLAGS_OFFSET = 5
 RESERVED_OFFSET = 6
 
 ENGINE_NONE = 0
-ENGINE_DDE509 = 1
+ENGINE_DDE509 = 1  # C0/D0 retain the established wire value.
+ENGINE_DDE509_E0 = 2
 TRANSMISSION_NONE = 0
 TRANSMISSION_GKE194 = 1
-ENGINE_TYPES = {"none": ENGINE_NONE, "dde509": ENGINE_DDE509}
+ENGINE_TYPES = {"none": ENGINE_NONE, "dde509": ENGINE_DDE509, "dde509_e0": ENGINE_DDE509_E0}
 TRANSMISSION_TYPES = {"none": TRANSMISSION_NONE, "gke194": TRANSMISSION_GKE194}
 
 FLAG_GEAR_FRAME = 0x01
 FLAG_COOLANT = 0x02
 FLAG_TRANSMISSION_OIL = 0x04
-CUSTOM_CODING_FLAGS = FLAG_GEAR_FRAME | FLAG_COOLANT | FLAG_TRANSMISSION_OIL
+FLAG_BATTERY_VOLTAGE = 0x08
+FLAG_BOOST_PRESSURE = 0x10
+FLAG_FUEL_CONTENT = 0x20
+FLAG_CONVERTER_SLIP = 0x40
+FLAG_UPPER_BC = 0x80
+CUSTOM_CODING_FLAGS = (
+    FLAG_GEAR_FRAME
+    | FLAG_COOLANT
+    | FLAG_TRANSMISSION_OIL
+    | FLAG_BATTERY_VOLTAGE
+    | FLAG_BOOST_PRESSURE
+    | FLAG_FUEL_CONTENT
+    | FLAG_CONVERTER_SLIP
+    | FLAG_UPPER_BC
+)
 DEFAULT_RECORD = bytes.fromhex("45 43 01 00 00 07 00")
 CUSTOM_CODING_DEFAULT = DEFAULT_RECORD
 
@@ -37,7 +52,7 @@ CUSTOM_CODING_DEFAULT = DEFAULT_RECORD
 class CustomCoding:
     engine: int = ENGINE_NONE
     transmission: int = TRANSMISSION_NONE
-    flags: int = CUSTOM_CODING_FLAGS
+    flags: int = DEFAULT_RECORD[FLAGS_OFFSET]
     reserved: int = 0
 
 
@@ -85,8 +100,34 @@ def decode_custom_coding(data):
     return values
 
 
-def custom_coding_masks(*, engine=None, transmission=None, gear_frame=None, coolant=None, transmission_oil=None):
-    if all(value is None for value in (engine, transmission, gear_frame, coolant, transmission_oil)):
+def custom_coding_masks(
+    *,
+    engine=None,
+    transmission=None,
+    gear_frame=None,
+    coolant=None,
+    transmission_oil=None,
+    battery_voltage=None,
+    boost_pressure=None,
+    fuel_content=None,
+    converter_slip=None,
+    upper_bc=None,
+):
+    if all(
+        value is None
+        for value in (
+            engine,
+            transmission,
+            gear_frame,
+            coolant,
+            transmission_oil,
+            battery_voltage,
+            boost_pressure,
+            fuel_content,
+            converter_slip,
+            upper_bc,
+        )
+    ):
         raise ValueError("Select at least one coding parameter")
     updates = [(MAGIC_OFFSET, 0xFF, CUSTOM_CODING_MAGIC), (SCHEMA_OFFSET, 0xFF, CUSTOM_CODING_SCHEMA)]
     if engine is not None:
@@ -99,6 +140,11 @@ def custom_coding_masks(*, engine=None, transmission=None, gear_frame=None, cool
         (gear_frame, FLAG_GEAR_FRAME),
         (coolant, FLAG_COOLANT),
         (transmission_oil, FLAG_TRANSMISSION_OIL),
+        (battery_voltage, FLAG_BATTERY_VOLTAGE),
+        (boost_pressure, FLAG_BOOST_PRESSURE),
+        (fuel_content, FLAG_FUEL_CONTENT),
+        (converter_slip, FLAG_CONVERTER_SLIP),
+        (upper_bc, FLAG_UPPER_BC),
     ):
         if selected is None:
             continue
