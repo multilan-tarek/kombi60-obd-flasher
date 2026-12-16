@@ -113,15 +113,19 @@ class SerialTransportTests(unittest.TestCase):
         blocks = [(0x3000, 18), (0x3001, 51), (0x3002, 9)] * 3
 
         def script(peer):
+            previous_response = None
             for index, (did, size) in enumerate(blocks):
                 identifier = did.to_bytes(2, "big")
                 request = encode_fast(FastTelegram(0x60, 0xF1, b"\x22" + identifier))
                 response = encode_fast(FastTelegram(0xF1, 0x60, b"\x62" + identifier + bytes(range(size))))
                 self.assertEqual(peer.read(len(request)), request)
+                if previous_response is not None:
+                    self.assertGreaterEqual(time.monotonic() - previous_response, 0.020)
                 os.write(peer.master, request[:2])
                 time.sleep((0.04, 0.08, 0.1)[index % 3])
                 os.write(peer.master, request[2:] + response[:4])
                 time.sleep(0.08)
+                previous_response = time.monotonic()
                 os.write(peer.master, response[4:])
 
         with SerialPeer(script) as peer:

@@ -139,9 +139,13 @@ class SerialTimingTests(unittest.TestCase):
     def test_repeated_coding_reads_keep_echo_and_response_boundaries(self):
         sequence = [0x3000, 0x3001, 0x3002] * 30
         lengths = {0x3000: 18, 0x3001: 51, 0x3002: 9}
+        response_finished = []
 
         def script(usb, request):
             index = len(usb.writes) - 1
+            if response_finished:
+                # KOMB60.prg requires 20 ms after the preceding ECU response.
+                self.assertGreaterEqual(usb.clock.now - response_finished[-1] + 1e-9, 0.020)
             did = sequence[index]
             self.assertEqual(request, encode_fast(FastTelegram(0x60, 0xF1, b"\x22" + did.to_bytes(2, "big"))))
             payload = b"\x62" + did.to_bytes(2, "big") + bytes(range(lengths[did]))
@@ -150,12 +154,31 @@ class SerialTimingTests(unittest.TestCase):
             usb.schedule(0, request[:2])
             usb.schedule(delay, request[2:] + reply[:4])
             usb.schedule(delay + 0.08, reply[4:])
+            response_finished.append(usb.clock.now + delay + 0.08)
 
         connection, usb, _ = self.connect(script)
         for did in sequence:
             response = connection.request(b"\x22" + did.to_bytes(2, "big"))
             self.assertEqual(response, b"\x62" + did.to_bytes(2, "big") + bytes(range(lengths[did])))
         self.assertEqual(len(usb.writes), len(sequence))
+
+    def test_next_request_waits_after_final_pending_response(self):
+        finished = []
+
+        def script(usb, request):
+            if len(usb.writes) == 1:
+                pending = encode_fast(FastTelegram(0xF1, 0x60, b"\x7f\x1a\x78"))
+                usb.schedule(0, request + pending)
+                usb.schedule(0.08, RESPONSE)
+                finished.append(usb.clock.now + 0.08)
+            else:
+                self.assertGreaterEqual(usb.clock.now - finished[0] + 1e-9, 0.020)
+                usb.schedule(0, request + RESPONSE)
+
+        connection, usb, _ = self.connect(script)
+        self.assertEqual(connection.request(b"\x1a\x80"), b"\x5a\x80")
+        self.assertEqual(connection.request(b"\x1a\x80"), b"\x5a\x80")
+        self.assertEqual(usb.writes, [REQUEST, REQUEST])
 
 
 if __name__ == "__main__":

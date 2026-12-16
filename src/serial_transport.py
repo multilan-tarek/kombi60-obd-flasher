@@ -11,7 +11,8 @@ RESPONSE_TIMEOUT = 2.0
 ECHO_TIMEOUT = 0.5
 # USB/driver delivery gaps are not the inter-byte gaps on the vehicle bus.
 BYTE_TIMEOUT = 0.15
-REQUEST_GAP = 0.003
+# KOMB60.prg INITIALISIERUNG: BMW-FAST communication parameter 3 is 20 ms.
+REQUEST_GAP = 0.020
 IO_INTERVAL = 0.1
 
 
